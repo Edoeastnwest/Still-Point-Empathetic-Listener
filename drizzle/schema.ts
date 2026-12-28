@@ -83,6 +83,8 @@ export const stillpointNotificationPreferences = mysqlTable("stillpoint_notifica
   userId: int("userId").notNull().references(() => users.id, { onDelete: "cascade" }),
   inAppEnabled: boolean("inAppEnabled").default(true).notNull(),
   emailEnabled: boolean("emailEnabled").default(false).notNull(),
+  smsPhone: varchar("smsPhone", { length: 16 }),
+  smsConsentAt: timestamp("smsConsentAt"),
   updatedAt: timestamp("updatedAt").defaultNow().onUpdateNow().notNull(),
 }, (table) => ({ userUnique: uniqueIndex("stillpoint_notification_preferences_user_uq").on(table.userId) }));
 

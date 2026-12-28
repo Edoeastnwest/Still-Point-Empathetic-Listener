@@ -12,6 +12,7 @@ import {
 } from "../drizzle/schema";
 import { adminProcedure, protectedProcedure, router } from "./_core/trpc";
 import { getDb } from "./db";
+import { sentConfig, textMember } from "./sent";
 import { canTransitionReservation, formatDateTimeInTimeZone, isValidIanaTimeZone } from "./stillpoint-policy";
 
 export const UNIT_MINUTES = 30;
@@ -281,6 +282,7 @@ export const stillpointRouter = router({
         }
         return { id, status: "requested" as const, amountCents, created: true };
       });
+      if (response.created) void textMember(ctx.user.id, `stillpoint-${response.id}-requested`);
       return response;
     }),
     cancel: protectedProcedure.input(z.object({ reservationId: z.string().uuid() })).mutation(async ({ ctx, input }) => {
@@ -310,6 +312,7 @@ export const stillpointRouter = router({
         });
         changed = true;
       });
+      if (changed) void textMember(ctx.user.id, `stillpoint-${input.reservationId}-cancelled`);
       return { success: true, changed, deliveredInApp };
     }),
   }),
@@ -344,6 +347,25 @@ export const stillpointRouter = router({
           .onDuplicateKeyUpdate({ set: { inAppEnabled: input.inAppEnabled, emailEnabled: false } });
         return { inAppEnabled: input.inAppEnabled, emailEnabled: false, emailAvailable: false };
       }),
+    smsPreference: protectedProcedure.query(async ({ ctx }) => {
+      if (!sentConfig()) return { available: false, phone: null };
+      const db = await getDb();
+      requireDb(db);
+      const [preferences] = await db.select().from(stillpointNotificationPreferences)
+        .where(eq(stillpointNotificationPreferences.userId, ctx.user.id)).limit(1);
+      return { available: true, phone: preferences?.smsConsentAt ? preferences.smsPhone : null };
+    }),
+    saveSmsPreference: protectedProcedure.input(z.union([
+      z.object({ phone: z.null() }),
+      z.object({ phone: z.string().regex(/^\+[1-9]\d{7,14}$/), consent: z.literal(true) }),
+    ])).mutation(async ({ ctx, input }) => {
+      const db = await getDb();
+      requireDb(db);
+      const values = { smsPhone: input.phone, smsConsentAt: input.phone ? new Date() : null };
+      await db.insert(stillpointNotificationPreferences).values({ userId: ctx.user.id, ...values })
+        .onDuplicateKeyUpdate({ set: values });
+      return { phone: input.phone };
+    }),
     markAllRead: protectedProcedure.mutation(async ({ ctx }) => {
       const db = await getDb();
       requireDb(db);
@@ -418,6 +440,7 @@ export const stillpointRouter = router({
       requireDb(db);
       let changed = false;
       let deliveredInApp = false;
+      let memberId: number | null = null;
       await db.transaction(async (tx) => {
         const [bookingLock] = await tx.select({ id: stillpointLocks.id }).from(stillpointLocks)
           .where(eq(stillpointLocks.id, "booking-availability")).for("update");
@@ -450,7 +473,9 @@ export const stillpointRouter = router({
           message,
         });
         changed = true;
+        if (input.status !== "completed") memberId = reservation.userId;
       });
+      if (memberId !== null) void textMember(memberId, `stillpoint-${input.reservationId}-${input.status}`);
       return { success: true, changed, deliveredInApp };
     }),
     sendClientUpdate: adminProcedure.input(z.object({
@@ -473,6 +498,7 @@ export const stillpointRouter = router({
         reservationId: reservation.id, actorUserId: ctx.user.id,
         category: input.category, title: input.title, message: input.message, tone: input.tone,
       }));
+      void textMember(reservation.userId, `stillpoint-update-${crypto.randomUUID()}`);
       return { success: true, deliveredInApp, emailQueued: false };
     }),
   }),
